@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '1.12.1';
+  const VERSION = '1.13.0';
   const LOCK_AFTER_MS = 3 * 60 * 1000;
 
   /* ================= armazenamento local ================= */
@@ -119,7 +119,7 @@
     const aplica = (l) => {
       const e = edits[l.id];
       if (!e) return l;
-      return Object.assign({}, l, e, { minhaParte: e.tipo === 'Casa' ? e.valor * parteCasa : e.valor, pagoCom: e.forma === 'Nubank' ? 'Fatura Nubank' : l.pagoCom, pending: true });
+      return Object.assign({}, l, e, { minhaParte: e.tipo === 'Casa' ? e.valor * parteCasa : e.valor, pagoCom: ehCartao(e.forma) ? grupoFatura(e.forma) : l.pagoCom, pending: true });
     };
     const lancamentos = pend.concat((d.lancamentos || []).filter((l) => !deletes.has(l.id)).map(aplica))
       .sort((a, b) => (a.data < b.data ? 1 : a.data > b.data ? -1 : 0));
@@ -178,10 +178,10 @@
     const base = fromIso(dm.mes);
     const lst = [];
     (dm.itens || []).forEach((it) => {
-      if (!it.dia || it.forma === 'Nubank' || it.grupo === 'Fatura Nubank') return;
+      if (!it.dia || ehCartao(it.forma) || /^Fatura /.test(it.grupo)) return;
       lst.push({ nome: it.descricao, dia: it.dia, valor: it.minhaParte, quem: it.tipo === 'Casa' && it.pagoPor && it.pagoPor !== 'Eu' ? it.pagoPor : '' });
     });
-    if (r.fatura > 0) lst.push({ nome: 'Fatura Nubank', dia: vencNubank(), valor: r.fatura, quem: '', fatura: true });
+    faturasDe(r).forEach((f) => { if (f.valor > 0) lst.push({ nome: grupoFatura(f.nome), cartao: f.nome, dia: f.venc, valor: f.valor, quem: '', fatura: true }); });
     const out = [];
     [0, 1].forEach((add) => {
       lst.forEach((v) => {
@@ -198,16 +198,25 @@
     if (!lst.length) return '';
     const quando = (n) => (n === 0 ? 'Hoje' : n === 1 ? 'Amanhã' : `em ${n} dias`);
     return `<div class="section-head"><h2>Próximos vencimentos</h2></div>
-    <div class="venc-strip">${lst.map((v) => `<${v.fatura ? 'button data-act="fatura"' : 'div'} class="venc${v.dias <= 2 ? ' soon' : ''}"><small>${quando(v.dias)}, dia ${v.data.getDate()}</small><span>${esc(v.nome)}</span><strong>${brl(v.valor)}</strong>${v.quem ? `<em>${esc(v.quem)} paga</em>` : ''}</${v.fatura ? 'button' : 'div'}>`).join('')}</div>`;
+    <div class="venc-strip">${lst.map((v) => `<${v.fatura ? `button data-act="fatura" data-arg="${esc(v.cartao)}"` : 'div'} class="venc${v.dias <= 2 ? ' soon' : ''}"><small>${quando(v.dias)}, dia ${v.data.getDate()}</small><span>${esc(v.nome)}</span><strong>${brl(v.valor)}</strong>${v.quem ? `<em>${esc(v.quem)} paga</em>` : ''}</${v.fatura ? 'button' : 'div'}>`).join('')}</div>`;
   }
 
-  /* ================= fatura do Nubank ================= */
-  const vencNubank = () => Number((S.data && S.data.config && S.data.config.vencNubank) || 20);
-  const fechNubank = () => Number(LS.get('fechNubank', 0)) || Number(S.data && S.data.config && S.data.config.fechNubank) || Math.max(1, vencNubank() - 7);
-  /** Mês da fatura em que cai uma compra feita no dia informado. */
-  function mesFatura(dataIso) {
+  /* ================= cartões de crédito (tabela na aba Config) ================= */
+  function cartoes() {
+    const c = (S.data && S.data.config) || {};
+    return c.cartoes && c.cartoes.length ? c.cartoes : [{ nome: 'Nubank', fech: Number(c.fechNubank) || 13, venc: Number(c.vencNubank) || 20 }];
+  }
+  const cartaoDe = (forma) => cartoes().find((k) => k.nome === forma) || null;
+  const ehCartao = (forma) => !!forma && !!cartaoDe(forma);
+  const grupoFatura = (nome) => 'Fatura ' + nome;
+  const cartaoAtual = () => cartaoDe(S.cartaoSel) || cartoes()[0];
+  /** Faturas do mês, uma por cartão (servidor antigo manda só o total). */
+  const faturasDe = (r) => (r && r.faturas) || [{ nome: cartoes()[0].nome, valor: (r && r.fatura) || 0, venc: cartoes()[0].venc }];
+  /** Mês da fatura em que cai uma compra feita no dia informado, no cartão informado. */
+  function mesFatura(dataIso, forma) {
+    const k = cartaoDe(forma) || cartaoAtual();
     const dt = fromIso(dataIso || todayIso());
-    const prox = dt.getDate() >= fechNubank() ? 1 : 0;
+    const prox = dt.getDate() >= k.fech ? 1 : 0;
     return monthStartIso(new Date(dt.getFullYear(), dt.getMonth() + prox, 1));
   }
 
@@ -267,7 +276,7 @@
     return `<div class="chips scroll mes-chips" role="group" aria-label="Mês">${meses.map((m) => `<button class="chip" data-act="mes" data-arg="${m}" aria-pressed="${m === at}">${monthShort(m)}${m === d.mes ? ' <em>atual</em>' : ''}</button>`).join('')}</div>`;
   }
 
-  const GRUPOS = ['Casa: contas fixas', 'Casa: gastos do mês', 'Pessoais: contas fixas', 'Pessoais: gastos do mês', 'Fatura Nubank', 'Parcelas de dívidas'];
+  const GRUPOS_BASE = ['Casa: contas fixas', 'Casa: gastos do mês', 'Pessoais: contas fixas', 'Pessoais: gastos do mês'];
   const GRUPO_NOME = { 'Casa: contas fixas': ['Contas fixas', 'Casa'], 'Casa: gastos do mês': ['Gastos do mês', 'Casa'], 'Pessoais: contas fixas': ['Contas fixas', 'Pessoais'], 'Pessoais: gastos do mês': ['Gastos do mês', 'Pessoais'] };
   const grupoTitulo = (g) => (GRUPO_NOME[g] ? GRUPO_NOME[g][0] : g);
   const grupoDono = (g) => (GRUPO_NOME[g] ? GRUPO_NOME[g][1] + ', ' : '');
@@ -277,7 +286,7 @@
   function itensDoMes(dm, lancamentos) {
     const lanc = lancamentos.filter((l) => l.mes === dm.mes).map((l) => ({
       origem: 'Lançamento', id: l.id, data: l.data, pending: l.pending,
-      grupo: l.forma === 'Nubank' ? 'Fatura Nubank' : l.tipo === 'Casa' ? 'Casa: gastos do mês' : 'Pessoais: gastos do mês',
+      grupo: ehCartao(l.forma) ? grupoFatura(l.forma) : l.tipo === 'Casa' ? 'Casa: gastos do mês' : 'Pessoais: gastos do mês',
       descricao: l.descricao, categoria: l.categoria || 'Sem categoria', tipo: l.tipo, forma: l.forma,
       valor: Number(l.valor) || 0, minhaParte: Number(l.minhaParte) || Number(l.valor) || 0
     }));
@@ -317,7 +326,7 @@
 
   function despesasSeparadas(dm, lancamentos, total) {
     const itens = itensDoMes(dm, lancamentos);
-    const sep = dm.separadas && dm.separadas.length ? dm.separadas : GRUPOS.map((g) => ({ nome: g, valor: itens.filter((i) => i.grupo === g).reduce((s, i) => s + i.minhaParte, 0) }));
+    const sep = dm.separadas && dm.separadas.length ? dm.separadas : GRUPOS_BASE.concat(cartoes().map((k) => grupoFatura(k.nome))).map((g) => ({ nome: g, valor: itens.filter((i) => i.grupo === g).reduce((s, i) => s + i.minhaParte, 0) }));
     const html = sep.map((g) => {
       const its = itens.filter((i) => i.grupo === g.nome);
       if (!(g.valor > 0) && !its.length) return '';
@@ -501,7 +510,9 @@
     <div class="tiles">
       ${sobraTile('Sobra do pagamento', r.sobraPagamento)}
       ${sobraTile('Sobra do vale', r.sobraVale)}
-      <button class="tile tile-btn" data-act="fatura"><b>Fatura Nubank</b><span><strong>${brl(r.fatura)}</strong><br><em>vence dia ${vencNubank()}, toque para ver</em></span></button>
+      ${(() => { const fs = faturasDe(r); return fs.length === 1
+        ? `<button class="tile tile-btn" data-act="fatura" data-arg="${esc(fs[0].nome)}"><b>Fatura ${esc(fs[0].nome)}</b><span><strong>${brl(fs[0].valor)}</strong><br><em>vence dia ${fs[0].venc}, toque para ver</em></span></button>`
+        : `<button class="tile tile-btn" data-act="go" data-arg="cartao"><b>Faturas dos cartões</b><span><strong>${brl(r.fatura)}</strong><br><em>${fs.map((f) => `${esc(f.nome)} ${brl(f.valor)}`).join('<br>')}</em></span></button>`; })()}
       <div class="tile yellow"><b>Maior gasto</b><span><strong>${top ? esc(top.nome) : '—'}</strong>${top ? `<br><em>${brl(top.valor)}, ${pct(r.despesas ? top.valor / r.despesas : 0)}</em>` : ''}</span></div>
     </div>
     ${(() => { const ol = orcLinhas(dm, orc); return ol.length ? `<div class="section-head"><h2>Orçamento</h2><button class="link" data-act="go" data-arg="estatisticas">Ver todos</button></div><div class="card">${ol.slice(0, 3).map(orcRow).join('')}</div>` : ''; })()}
@@ -520,8 +531,8 @@
     const { d, lancamentos } = view();
     const mes = mesAtivo(d);
     const q = S.filtro.q.trim().toLowerCase();
-    const TIPOS = [['todos', 'Tudo'], ['Casa', 'Casa'], ['Pessoal', 'Pessoais'], ['Nubank', 'Nubank']];
-    const okTipo = (l) => S.filtro.tipo === 'todos' || (S.filtro.tipo === 'Nubank' ? l.forma === 'Nubank' : l.tipo === S.filtro.tipo);
+    const TIPOS = [['todos', 'Tudo'], ['Casa', 'Casa'], ['Pessoal', 'Pessoais'], ['Cartao', 'Cartão']];
+    const okTipo = (l) => S.filtro.tipo === 'todos' || (S.filtro.tipo === 'Cartao' ? ehCartao(l.forma) : l.tipo === S.filtro.tipo);
     const lista = lancamentos.filter((l) => (q || !mes || l.mes === mes) && okTipo(l) && (!q || (l.descricao + ' ' + l.categoria + ' ' + (l.obs || '')).toLowerCase().includes(q)));
     const total = lista.reduce((s, l) => s + (Number(l.minhaParte) || Number(l.valor) || 0), 0);
     let html = `<header class="top"><h1 class="page-title">Lançamentos</h1><button class="icon-btn" data-act="novo-lanc" aria-label="Novo lançamento">${I.plus(20)}</button></header>
@@ -839,7 +850,7 @@
     const c = (S.data && S.data.config) || {};
     return {
       categorias: c.categorias && c.categorias.length ? c.categorias : ['Moradia', 'Contas da casa', 'Compras da casa', 'Alimentação', 'Pets', 'Transporte', 'Estudos', 'Lazer', 'Saúde', 'Dívidas', 'Outros'],
-      formas: c.formas && c.formas.length ? c.formas : ['Pix', 'Débito', 'Dinheiro', 'Boleto', 'Nubank'],
+      formas: c.formas && c.formas.length ? c.formas : ['Pix', 'Débito', 'Dinheiro', 'Boleto'].concat(cartoes().map((k) => k.nome)),
       pagoPor: c.pagoPor && c.pagoPor.length ? c.pagoPor : ['Eu', 'Parceiro(a)']
     };
   }
@@ -853,9 +864,9 @@
     const b = opts.base || null;
     const ini = ed ? ed : b ? { forma: b.forma, tipo: b.tipo, pagoPor: b.pagoPor || 'Eu', data: b.data || todayIso(), categoria: b.categoria, descricao: b.descricao, obs: b.obs || '', valor: b.valor }
       : { forma: opts.forma || 'Pix', tipo: 'Pessoal', pagoPor: 'Eu', data: todayIso(), categoria: '', descricao: '', obs: '' };
-    if (!ed && ini.forma === 'Nubank') ini.mes = mesFatura(ini.data);
-    const ats = ed || b ? [] : atalhos(lancamentos).filter((a) => opts.forma !== 'Nubank' || a.forma === 'Nubank');
-    openSheet(ed ? 'Editar lançamento' : opts.forma === 'Nubank' ? 'Compra no cartão' : 'Novo lançamento', `
+    if (!ed && ehCartao(ini.forma)) ini.mes = mesFatura(ini.data, ini.forma);
+    const ats = ed || b ? [] : atalhos(lancamentos).filter((a) => !ehCartao(opts.forma) || a.forma === opts.forma);
+    openSheet(ed ? 'Editar lançamento' : ehCartao(opts.forma) ? 'Compra no ' + opts.forma : 'Novo lançamento', `
       <form id="f-lanc" class="setup-form" novalidate>
         ${opts.nota ? notaTrocar : !ed && !b ? `<button type="button" class="btn ghost block nota-btn" data-act="ler-nota" data-arg="lanc">${I.qr(18)} Ler o QR Code da nota</button>` : ''}
         ${ats.length ? `<div class="field"><span class="label">Atalhos</span><div class="chips scroll atalhos">${ats.map((a, i) => `<button type="button" class="chip" data-atalho="${i}">${esc(a.descricao)}<em>${brl(a.valor)}</em></button>`).join('')}</div></div>` : ''}
@@ -883,15 +894,17 @@
         const dIso = dataEl.value || todayIso();
         const base = monthStartIso(fromIso(dIso));
         const prox = monthStartIso(new Date(fromIso(base).getFullYear(), fromIso(base).getMonth() + 1, 1));
-        const nub = picked(root, 'forma') === 'Nubank';
-        if (!mesManual) mesSel = nub ? mesFatura(dIso) : base;
+        const fSel = picked(root, 'forma');
+        const k = cartaoDe(fSel);
+        const nub = !!k;
+        if (!mesManual) mesSel = nub ? mesFatura(dIso, fSel) : base;
         const opcoes = Array.from(new Set([base, prox, mesSel])).sort();
         root.querySelector('#f-mes-box').innerHTML = chips('mes', opcoes, mesSel, monthShort);
         const h = root.querySelector('#f-nubank-hint');
         h.hidden = !nub;
         if (nub) {
-          const mf = mesFatura(dIso);
-          h.textContent = `A fatura fecha no dia ${fechNubank()}. Compra feita em ${dIso.slice(8, 10)}/${dIso.slice(5, 7)} cai na fatura de ${monthName(mf)}, que vence dia ${vencNubank()}.` + (mesSel !== mf ? ' Você escolheu outro mês.' : '');
+          const mf = mesFatura(dIso, fSel);
+          h.textContent = `A fatura do ${k.nome} fecha no dia ${k.fech}. Compra feita em ${dIso.slice(8, 10)}/${dIso.slice(5, 7)} cai na fatura de ${monthName(mf)}, que vence dia ${k.venc}.` + (mesSel !== mf ? ' Você escolheu outro mês.' : '');
         }
       };
       pintaMes();
@@ -948,7 +961,7 @@
           toast('Lançamento corrigido');
         } else {
           enqueue('addLancamento', dados, uid());
-          toast(dados.forma === 'Nubank' ? `Compra lançada na fatura de ${monthName(dados.mes)}` : 'Lançamento guardado. Enviando para a planilha…');
+          toast(ehCartao(dados.forma) ? `Compra lançada na fatura de ${monthName(dados.mes)} do ${dados.forma}` : 'Lançamento guardado. Enviando para a planilha…');
         }
         if (opts.voltar === 'fatura') telaFatura(); else closeSheet();
       });
@@ -1013,7 +1026,7 @@
         enqueue('addAbastecimento', {
           posto, litros: l > 0 ? l : '', preco: p > 0 ? p : '', total: t, km: parseMoney(root.querySelector('#a-km').value) || '',
           data: root.querySelector('#a-data').value || todayIso(), forma: picked(root, 'forma') || 'Pix', obs: root.querySelector('#a-obs').value.trim(),
-          mes: (() => { const dd = root.querySelector('#a-data').value || todayIso(); return picked(root, 'forma') === 'Nubank' ? mesFatura(dd) : monthStartIso(fromIso(dd)); })()
+          mes: (() => { const dd = root.querySelector('#a-data').value || todayIso(); const f = picked(root, 'forma'); return ehCartao(f) ? mesFatura(dd, f) : monthStartIso(fromIso(dd)); })()
         }, pre.nota && S.ultNota && S.ultNota.n.chave ? 'NA' + S.ultNota.n.chave.slice(-12) : uid('A'));
         closeSheet();
         toast('Abastecimento guardado. Ele também entra nos lançamentos.');
@@ -1062,7 +1075,7 @@
         enqueue('addMercado', Object.assign({
           valor: v, mercado: nome, tipo, pagoPor: tipo === 'Casa' ? picked(root, 'pagoPor') || 'Eu' : 'Eu',
           forma: fl.flash !== undefined ? (fl.formaResto ? 'Flash + ' + fl.formaResto : FLASH) : picked(root, 'forma') || 'Pix',
-          data: dd, mes: fPag === 'Nubank' ? mesFatura(dd) : monthStartIso(fromIso(dd)),
+          data: dd, mes: ehCartao(fPag) ? mesFatura(dd, fPag) : monthStartIso(fromIso(dd)),
           obs: [root.querySelector('#m-obs').value.trim(), fl.obsFlash].filter(Boolean).join(', ')
         }, fl.flash !== undefined ? { flash: fl.flash, formaResto: fl.formaResto || 'Pix' } : {}), uid('M'));
         closeSheet();
@@ -1201,15 +1214,19 @@
     });
   }
 
-  /* ================= fatura do Nubank ================= */
-  function telaFatura() {
+  /* ================= fatura de um cartão ================= */
+  function telaFatura(nome) {
+    if (nome && cartaoDe(nome)) S.cartaoSel = nome;
+    const K = cartaoAtual();
     const { d, lancamentos } = view();
     const dm = dadosMes(d);
     const mes = dm.mes;
     const meses = mesesLista(d, lancamentos);
     const chipsMes = `<div class="chips scroll mes-chips" role="group" aria-label="Fatura">${meses.map((m) => `<button class="chip" data-act="fat-mes" data-arg="${m}" aria-pressed="${m === mes}">${monthShort(m)}</button>`).join('')}</div>`;
-    if (dm.carregando) { openSheet('Fatura Nubank', `<div data-sheet="fatura">${chipsMes}<div class="empty">Buscando ${monthName(mes)} na planilha…</div></div>`); return; }
-    const its = itensDoMes(dm, lancamentos).filter((i) => i.grupo === 'Fatura Nubank');
+    const cs = cartoes();
+    const chipsCartao = cs.length > 1 ? `<div class="seg" role="group" aria-label="Cartão">${cs.map((k) => `<button data-act="fat-cartao" data-arg="${esc(k.nome)}" aria-pressed="${k.nome === K.nome}">${esc(k.nome)}</button>`).join('')}</div>` : '';
+    if (dm.carregando) { openSheet('Fatura ' + K.nome, `<div data-sheet="fatura">${chipsCartao}${chipsMes}<div class="empty">Buscando ${monthName(mes)} na planilha…</div></div>`); return; }
+    const its = itensDoMes(dm, lancamentos).filter((i) => i.grupo === grupoFatura(K.nome));
     const total = its.reduce((t, i) => t + (Number(i.valor) || 0), 0);
     const parte = its.reduce((t, i) => t + (Number(i.minhaParte) || 0), 0);
     const lanc = its.filter((i) => i.origem === 'Lançamento').sort((a, b) => (a.data < b.data ? 1 : -1));
@@ -1223,13 +1240,13 @@
       if (it.origem === 'Fixa') return `<button class="row" data-act="fixa" data-id="${esc(it.descricao)}" data-arg="${esc(mes)}">${inner}</button>`;
       return `<div class="row">${inner}</div>`;
     };
-    const venc = `${String(vencNubank()).padStart(2, '0')}/${mes.slice(5, 7)}`;
-    openSheet('Fatura Nubank', `<div data-sheet="fatura">
-      ${chipsMes}
+    const venc = `${String(K.venc).padStart(2, '0')}/${mes.slice(5, 7)}`;
+    openSheet('Fatura ' + K.nome, `<div data-sheet="fatura">
+      ${chipsCartao}${chipsMes}
       <div class="cx-total"><small>Fatura de ${esc(mesLabel(mes, d.mes))}, vence ${venc}</small><strong>${brl(total)}</strong>
-      <p class="hint">${Math.abs(parte - total) > 0.009 ? `Sua parte: ${brl(parte)}. ` : ''}Fecha no dia ${fechNubank()}: compras a partir desse dia vão para a fatura seguinte.</p></div>
+      <p class="hint">${Math.abs(parte - total) > 0.009 ? `Sua parte: ${brl(parte)}. ` : ''}Fecha no dia ${K.fech}: compras a partir desse dia vão para a fatura seguinte.</p></div>
       <div class="cx-actions"><button class="btn primary" data-act="fat-novo">Nova compra</button><button class="btn ghost" data-act="fat-conferir">Conferir</button></div>
-      <div id="fat-conf" hidden class="field"><label for="fat-real">Valor que o app do Nubank mostra</label><input class="input" id="fat-real" inputmode="decimal" placeholder="0,00"><p class="hint" id="fat-dif"></p></div>
+      <div id="fat-conf" hidden class="field"><label for="fat-real">Valor que o app do ${esc(K.nome)} mostra</label><input class="input" id="fat-real" inputmode="decimal" placeholder="0,00"><p class="hint" id="fat-dif"></p></div>
       <div class="section-head"><h2>Compras</h2><small class="hint">${lanc.length} ${lanc.length === 1 ? 'item' : 'itens'}, toque para editar</small></div>
       <div class="card">${lanc.length ? lanc.map(linha).join('') : '<div class="empty">Nenhuma compra lançada nesta fatura.</div>'}</div>
       ${parc.length ? `<div class="section-head"><h2>Parcelas</h2></div><div class="card">${parc.map(linha).join('')}</div>` : ''}
@@ -1240,7 +1257,7 @@
         const v = parseMoney(inp.value);
         const dif = Math.round((v - total) * 100) / 100;
         root.querySelector('#fat-dif').textContent = !(v > 0) ? '' : Math.abs(dif) < 0.01 ? 'Bate certinho com a planilha.'
-          : dif > 0 ? `Faltam ${brl(dif)} em compras na planilha. Procure no app do Nubank o que ainda não foi lançado.`
+          : dif > 0 ? `Faltam ${brl(dif)} em compras na planilha. Procure no app do ${K.nome} o que ainda não foi lançado.`
           : `A planilha tem ${brl(-dif)} a mais. Veja se alguma compra caiu em outra fatura ou foi lançada duas vezes.`;
       });
     });
@@ -1250,33 +1267,35 @@
   const addMes = (iso, n) => monthStartIso(new Date(fromIso(iso).getFullYear(), fromIso(iso).getMonth() + n, 1));
   function cartaoDados() {
     const c = Object.assign({ parcelados: [], hist: [] }, (S.data && S.data.cartao) || {});
-    const par = c.parcelados.slice();
-    const hist = c.hist.map((h) => Object.assign({}, h));
+    const K = cartaoAtual();
+    const par = c.parcelados.map((p) => Object.assign({ cartao: 'Nubank' }, p));
+    const daSrv = (c.cartoes || []).find((x) => x.nome === K.nome);
+    const hist = (daSrv ? daSrv.hist : K.nome === cartoes()[0].nome ? c.hist : []).map((h) => Object.assign({}, h));
     S.queue.forEach((o) => {
-      if (o.op === 'addParcelado') par.push(Object.assign({ pending: true, fim: addMes(o.data.ini, o.data.n - 1) }, o.data));
+      if (o.op === 'addParcelado') par.push(Object.assign({ pending: true, cartao: 'Nubank', fim: addMes(o.data.ini, o.data.n - 1) }, o.data));
       if (o.op === 'deleteParcelado') { const i = par.findIndex((p) => p.descricao === o.data.descricao && p.ini === o.data.ini); if (i >= 0) par.splice(i, 1); }
       const forma = o.op === 'addLancamento' ? o.data.forma : o.op === 'addAbastecimento' ? o.data.forma : o.op === 'addMercado' ? (o.data.flash ? o.data.formaResto : o.data.forma) : '';
-      if (forma === 'Nubank') {
+      if (forma === K.nome) {
         const v = o.op === 'addAbastecimento' ? o.data.total : o.data.valor - (o.data.flash || 0);
         const h = hist.find((x) => x.mes === (o.data.mes || monthStartIso(fromIso(o.data.data))));
         if (h) { h.total = Math.round((h.total + v) * 100) / 100; h.compras += v; }
       }
     });
-    return { par, hist };
+    return { K, par: par.filter((p) => p.cartao === K.nome), todosPar: par, hist };
   }
 
   function telaCartao() {
     const { d } = view();
     if (!d.resumo) return loading();
-    const { par, hist } = cartaoDados();
+    const { K, par, hist } = cartaoDados();
     const hoje = fromIso(todayIso());
-    const aberta = mesFatura(todayIso());
+    const aberta = mesFatura(todayIso(), K.nome);
     const fechada = addMes(aberta, -1);
     const hA = hist.find((h) => h.mes === aberta) || { total: 0, compras: 0, fixas: 0, parcelas: 0 };
     const hF = hist.find((h) => h.mes === fechada) || { total: 0 };
-    const dFech = new Date(hoje.getFullYear(), hoje.getMonth() + (hoje.getDate() >= fechNubank() ? 1 : 0), fechNubank());
+    const dFech = new Date(hoje.getFullYear(), hoje.getMonth() + (hoje.getDate() >= K.fech ? 1 : 0), K.fech);
     const diasFech = Math.round((dFech - hoje) / 86400000);
-    const dVencF = new Date(fromIso(fechada).getFullYear(), fromIso(fechada).getMonth(), vencNubank());
+    const dVencF = new Date(fromIso(fechada).getFullYear(), fromIso(fechada).getMonth(), K.venc);
     const diasVenc = Math.round((dVencF - hoje) / 86400000);
     const ativos = par.filter((p) => p.fim >= aberta || p.fim >= fechada).map((p) => {
       const idx = (fromIso(aberta).getFullYear() - fromIso(p.ini).getFullYear()) * 12 + fromIso(aberta).getMonth() - fromIso(p.ini).getMonth() + 1;
@@ -1284,13 +1303,15 @@
       return Object.assign({}, p, { atual: Math.min(p.n, Math.max(1, idx)), resta: Math.round(p.parcela * (p.n - pagas) * 100) / 100, futura: idx < 1 });
     });
     const restaTot = ativos.reduce((t, p) => t + p.resta, 0);
+    const cs = cartoes();
     let html = `<header class="top"><h1 class="page-title">Cartão</h1></header>
+    ${cs.length > 1 ? `<div class="seg" role="group" aria-label="Cartão">${cs.map((k) => `<button data-act="cartao-sel" data-arg="${esc(k.nome)}" aria-pressed="${k.nome === K.nome}">${esc(k.nome)}</button>`).join('')}</div>` : ''}
     <div class="duo">
       <button class="stat dark tile-btn" data-act="cart-fatura" data-arg="${aberta}"><span>Fatura aberta, ${monthName(aberta)}</span><strong>${brl(hA.total)}</strong><em>fecha ${diasFech === 0 ? 'hoje' : diasFech === 1 ? 'amanhã' : 'em ' + diasFech + ' dias'}</em></button>
-      <button class="stat tile-btn" data-act="cart-fatura" data-arg="${fechada}"><span>Fatura de ${monthName(fechada)}</span><strong>${brl(hF.total)}</strong><em>${diasVenc > 1 ? 'vence em ' + diasVenc + ' dias' : diasVenc === 1 ? 'vence amanhã' : diasVenc === 0 ? 'vence hoje' : 'venceu dia ' + vencNubank()}</em></button>
+      <button class="stat tile-btn" data-act="cart-fatura" data-arg="${fechada}"><span>Fatura de ${monthName(fechada)}</span><strong>${brl(hF.total)}</strong><em>${diasVenc > 1 ? 'vence em ' + diasVenc + ' dias' : diasVenc === 1 ? 'vence amanhã' : diasVenc === 0 ? 'vence hoje' : 'venceu dia ' + K.venc}</em></button>
     </div>
     <div class="cx-actions"><button class="btn primary" data-act="fat-novo">Nova compra</button><button class="btn ghost" data-act="parc-novo">Compra parcelada</button></div>
-    <p class="hint">A fatura aberta já soma ${brl(hA.compras)} em compras${hA.parcelas ? `, ${brl(hA.parcelas)} em parcelas` : ''}${hA.fixas ? ` e ${brl(hA.fixas)} de contas fixas` : ''}. Toque numa fatura para ver os itens e conferir com o app do Nubank.</p>`;
+    <p class="hint">A fatura aberta já soma ${brl(hA.compras)} em compras${hA.parcelas ? `, ${brl(hA.parcelas)} em parcelas` : ''}${hA.fixas ? ` e ${brl(hA.fixas)} de contas fixas` : ''}. Fecha dia ${K.fech} e vence dia ${K.venc}. Toque numa fatura para ver os itens e conferir com o app do ${esc(K.nome)}.</p>`;
     html += `<div class="section-head"><h2>Parcelamentos</h2>${ativos.length ? `<small class="hint">faltam ${brl(restaTot)}</small>` : ''}</div>`;
     html += ativos.length ? `<div class="card">${ativos.map((p) => `<button class="row" data-act="parc-det" data-id="${esc(p.descricao)}" data-arg="${p.ini}"><span class="row-icon">${catIcon(p.categoria)}</span><span class="row-main"><span>${p.pending ? '<i class="pending-dot"></i>' : ''}${esc(p.descricao)}</span><small>${p.futura ? 'Começa em ' + monthName(p.ini) : p.fim < aberta ? `Última parcela, na fatura de ${monthName(p.fim)}` : `Parcela ${p.atual} de ${p.n}, até ${monthShort(p.fim)}`}</small><span class="orc-bar"><i style="width:${((p.futura ? 0 : p.atual) / p.n * 100).toFixed(1)}%"></i></span></span><span class="row-value">${brl(p.parcela)}<small>/mês</small></span></button>`).join('')}</div>`
       : `<p class="hint">Nenhuma compra parcelada em andamento. Use "Compra parcelada" para registrar: cada parcela entra sozinha na fatura certa.</p>`;
@@ -1307,9 +1328,10 @@
 
   function formParcelado() {
     const L = cfgLists();
-    const aberta = mesFatura(todayIso());
+    const K = cartaoAtual();
+    const aberta = mesFatura(todayIso(), K.nome);
     const opcoesMes = [aberta, addMes(aberta, 1)];
-    openSheet('Compra parcelada', `
+    openSheet('Compra parcelada no ' + K.nome, `
       <form id="f-parc" class="setup-form" novalidate>
         <label class="money"><span>R$</span><span class="sr">Valor total da compra</span><input id="p-total" inputmode="decimal" autocomplete="off" placeholder="0,00"></label>
         <div class="field"><label for="p-desc">Descrição</label><input class="input" id="p-desc" autocomplete="off" placeholder="Ex.: Pneus, Celular"></div>
@@ -1317,7 +1339,7 @@
         <p class="hint" id="p-info">Digite o valor total e escolha as parcelas.</p>
         <div class="field"><span class="label">Categoria</span>${chips('categoria', L.categorias, '')}</div>
         <div class="field"><span class="label">É um gasto</span>${segOf('tipo', ['Pessoal', 'Casa'], 'Pessoal')}</div>
-        <div class="field"><span class="label">Primeira parcela na fatura de</span>${chips('ini', opcoesMes, aberta, monthShort)}<p class="hint">Compras a partir do dia ${fechNubank()} caem na fatura seguinte.</p></div>
+        <div class="field"><span class="label">Primeira parcela na fatura de</span>${chips('ini', opcoesMes, aberta, monthShort)}<p class="hint">No ${esc(K.nome)}, compras a partir do dia ${K.fech} caem na fatura seguinte.</p></div>
         <p class="error" hidden></p>
         <button class="btn primary block" type="submit">Salvar compra parcelada</button>
       </form>`, (root) => {
@@ -1339,7 +1361,7 @@
         if (!(n >= 2 && n <= 48)) return showError(root, 'Escolha de 2 a 48 parcelas.');
         const categoria = picked(root, 'categoria');
         if (!categoria) return showError(root, 'Escolha uma categoria.');
-        enqueue('addParcelado', { descricao: desc, categoria, tipo: picked(root, 'tipo') || 'Pessoal', parcela: Math.round(t / n * 100) / 100, n, ini: picked(root, 'ini') || aberta }, uid('Q'));
+        enqueue('addParcelado', { descricao: desc, categoria, tipo: picked(root, 'tipo') || 'Pessoal', parcela: Math.round(t / n * 100) / 100, n, ini: picked(root, 'ini') || aberta, cartao: K.nome }, uid('Q'));
         closeSheet();
         toast(`${desc}: ${n}x de ${brl(Math.round(t / n * 100) / 100)}`);
       });
@@ -1347,10 +1369,10 @@
   }
 
   function parceladoDetalhe(desc, ini) {
-    const p = cartaoDados().par.find((x) => x.descricao === desc && x.ini === ini);
+    const p = cartaoDados().todosPar.find((x) => x.descricao === desc && x.ini === ini);
     if (!p) return;
     openSheet(esc(p.descricao), `
-      <div class="cx-total"><small>${p.n}x de ${brl(p.parcela)}, ${esc(p.categoria || '')}</small><strong>${brl(p.parcela * p.n)}</strong><p class="hint">De ${monthName(p.ini)} até ${monthName(p.fim)}.</p></div>
+      <div class="cx-total"><small>${p.n}x de ${brl(p.parcela)} no ${esc(p.cartao || 'Nubank')}, ${esc(p.categoria || '')}</small><strong>${brl(p.parcela * p.n)}</strong><p class="hint">De ${monthName(p.ini)} até ${monthName(p.fim)}.</p></div>
       <div class="card">${Array.from({ length: p.n }, (_, i) => { const m = addMes(p.ini, i); return `<div class="row"><span class="row-main"><span>Parcela ${i + 1} de ${p.n}</span><small>Fatura de ${monthName(m)}</small></span><span class="row-value">${brl(p.parcela)}</span></div>`; }).join('')}</div>
       <button class="btn danger block" data-act="parc-del" data-id="${esc(p.descricao)}" data-arg="${p.ini}">Apagar compra parcelada</button>`);
   }
@@ -1531,7 +1553,7 @@
     const { lista } = view();
     const L = cfgLists();
     const nomeCurto = nomeDaNota(n);
-    const forma = /cr[eé]dito/i.test(n.forma) ? 'Nubank' : /d[eé]bito/i.test(n.forma) ? 'Débito' : /dinheiro/i.test(n.forma) ? 'Dinheiro' : 'Pix';
+    const forma = /cr[eé]dito/i.test(n.forma) ? cartoes()[0].nome : /d[eé]bito/i.test(n.forma) ? 'Débito' : /dinheiro/i.test(n.forma) ? 'Dinheiro' : 'Pix';
     const jaFoi = ((S.data && S.data.mercado && S.data.mercado.compras) || []).some((c) => n.chave && (c.obs || '').includes(n.chave.slice(-8)));
     const opts = (sel) => `<option value="">Não está na lista</option>${lista.map((i) => `<option value="${esc(i.produto)}"${i.produto === sel ? ' selected' : ''}>${esc(i.produto)}</option>`).join('')}`;
     openSheet('Nota fiscal', `
@@ -1564,7 +1586,7 @@
         enqueue('addMercado', Object.assign({
           valor: n.total, mercado: merc, tipo, pagoPor: tipo === 'Casa' ? picked(root, 'pagoPor') || 'Eu' : 'Eu',
           forma: fl.flash !== undefined ? (fl.formaResto ? 'Flash + ' + fl.formaResto : FLASH) : picked(root, 'forma') || 'Pix',
-          data: n.data, mes: (fPag === 'Nubank' ? mesFatura(n.data) : monthStartIso(fromIso(n.data))),
+          data: n.data, mes: (ehCartao(fPag) ? mesFatura(n.data, fPag) : monthStartIso(fromIso(n.data))),
           obs: ['NFC-e ' + sufixo, fl.obsFlash].filter(Boolean).join(', ')
         }, fl.flash !== undefined ? { flash: fl.flash, formaResto: fl.formaResto || 'Pix' } : {}), n.chave ? 'NF' + n.chave.slice(-12) : uid('M'));
         enqueue('addPrecos', { chave: n.chave, mercado: merc, data: n.data, itens }, uid('P'));
@@ -1596,7 +1618,7 @@
     if (/CINEMA|INGRESSO|TEATRO|SHOW/.test(t)) return 'Lazer';
     return '';
   }
-  const formaDaNota = (n) => (/cr[eé]dito/i.test(n.forma) ? 'Nubank' : /d[eé]bito/i.test(n.forma) ? 'Débito' : /dinheiro/i.test(n.forma) ? 'Dinheiro' : 'Pix');
+  const formaDaNota = (n) => (/cr[eé]dito/i.test(n.forma) ? cartoes()[0].nome : /d[eé]bito/i.test(n.forma) ? 'Débito' : /dinheiro/i.test(n.forma) ? 'Dinheiro' : 'Pix');
   const nomeDaNota = (n) => (n.emitente || '').replace(/\b(LTDA|S\.?A\.?|EIRELI|ME|EPP|COMERCIO|COM|IND(USTRIA)?|DE|E|DO|DA)\b\.?/gi, ' ').replace(/\s+/g, ' ').trim().toLowerCase().replace(/(^|\s)\S/g, (c) => c.toUpperCase()).split(' ').slice(0, 3).join(' ') || 'Compra';
 
   function abrirNotaComo(tipo) {
@@ -1751,8 +1773,8 @@
     openSheet('Configurações', `
       <div class="field"><label for="c-nome">Seu nome</label><input class="input" id="c-nome" value="${esc((S.cfg && S.cfg.nome) || '')}"></div>
       <button class="btn dark block" data-act="save-name">Salvar nome</button>
-      <div class="field"><label for="c-fech">Dia em que a fatura do Nubank fecha</label><input class="input" id="c-fech" inputmode="numeric" value="${fechNubank()}"><p class="hint">Vence dia ${vencNubank()}. Compras a partir do dia de fechamento entram na fatura do mês seguinte. Confira no app do Nubank.</p></div>
-      <button class="btn ghost block" data-act="save-fech">Salvar dia de fechamento</button>
+      <div class="card"><div class="card-title"><h3>Cartões de crédito</h3></div>${cartoes().map((k) => `<div class="row"><span class="row-main"><span>${esc(k.nome)}</span><small>Fecha dia ${k.fech}, vence dia ${k.venc}</small></span></div>`).join('')}</div>
+      <p class="hint">Para incluir um cartão ou mudar os dias, edite a tabela "Cartões de crédito" na aba Config da planilha e sincronize.</p>
       <div class="card">
         <div class="row"><span class="row-main"><small>Última sincronização</small><span>${quando}</span></span></div>
         <div class="row"><span class="row-main"><small>Aguardando envio</small><span>${S.queue.length} item(ns)</span></span></div>
@@ -1853,8 +1875,10 @@
       case 'novo-item': formItem(); break;
       case 'lanc': detalheLanc(id); break;
       case 'fixa': formFixa(id, arg); break;
-      case 'fatura': telaFatura(); break;
+      case 'fatura': telaFatura(arg); break;
       case 'cart-fatura': escolherMes(arg); telaFatura(); break;
+      case 'cartao-sel': S.cartaoSel = arg; render(); break;
+      case 'fat-cartao': telaFatura(arg); break;
       case 'parc-novo': formParcelado(); break;
       case 'parc-det': parceladoDetalhe(id, arg); break;
       case 'parc-del':
@@ -1872,7 +1896,7 @@
       case 'orc-del': enqueue('setOrcamento', { categoria: arg, limite: 0 }, uid('O')); orcLista(); toast('Limite removido'); break;
       case 'repetir-lanc': { const l = view().lancamentos.find((x) => x.id === id); if (l) formLancamento({ base: l }); break; }
       case 'fat-mes': escolherMes(arg); telaFatura(); break;
-      case 'fat-novo': formLancamento({ forma: 'Nubank', voltar: 'fatura' }); break;
+      case 'fat-novo': formLancamento({ forma: cartaoAtual().nome, voltar: 'fatura' }); break;
       case 'fat-conferir': { const c = document.getElementById('fat-conf'); c.hidden = !c.hidden; if (!c.hidden) document.getElementById('fat-real').focus(); break; }
       case 'edit-lanc': { const l = view().lancamentos.find((x) => x.id === id); if (l) formLancamento({ lanc: l }); break; }
       case 'fixa-del':
