@@ -302,3 +302,6 @@ button.venc { cursor: pointer; }
 @media (max-width: 360px) {
   .nav button { width: 42px; height: 42px; }
 }
+
+/* aviso de versão nova */
+.upd-bar { position: fixed; left: 16px; right: 16px; top: calc(12px + var(--safe-t, 0px)); z-index: 60; background: var(--lime); color: var(--ink); border: 0; border-radius: 16px; padding: 14px 16px; font: inherit; font-weight: 700; box-shadow: 0 8px 20px rgba(0,0,0,.2); cursor: pointer; }

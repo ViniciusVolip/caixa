@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '1.12.0';
+  const VERSION = '1.12.1';
   const LOCK_AFTER_MS = 3 * 60 * 1000;
 
   /* ================= armazenamento local ================= */
@@ -1991,6 +1991,20 @@
   }
 
   if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
+        // procura versão nova sempre que o app volta para a tela
+        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+      }).catch(() => {});
+      const tinhaControle = !!navigator.serviceWorker.controller;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (!tinhaControle || document.getElementById('upd-bar')) return;
+        const bar = document.createElement('button');
+        bar.id = 'upd-bar'; bar.className = 'upd-bar';
+        bar.textContent = 'Versão nova do Caixa pronta. Toque para atualizar';
+        bar.addEventListener('click', () => location.reload());
+        document.body.appendChild(bar);
+      });
+    });
   }
 })();
