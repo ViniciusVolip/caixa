@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const VERSION = '1.11.0';
+  const VERSION = '1.12.0';
   const LOCK_AFTER_MS = 3 * 60 * 1000;
 
   /* ================= armazenamento local ================= */
@@ -203,7 +203,7 @@
 
   /* ================= fatura do Nubank ================= */
   const vencNubank = () => Number((S.data && S.data.config && S.data.config.vencNubank) || 20);
-  const fechNubank = () => Number(LS.get('fechNubank', 0)) || Math.max(1, vencNubank() - 7);
+  const fechNubank = () => Number(LS.get('fechNubank', 0)) || Number(S.data && S.data.config && S.data.config.fechNubank) || Math.max(1, vencNubank() - 7);
   /** Mês da fatura em que cai uma compra feita no dia informado. */
   function mesFatura(dataIso) {
     const dt = fromIso(dataIso || todayIso());
@@ -1357,7 +1357,7 @@
 
   /* ================= Flash (vale-alimentação) ================= */
   const FLASH = 'Flash (VA)';
-  const vaMensal = () => Number(LS.get('vaMensal', 140)) || 140;
+  const vaMensal = () => Number(S.data && S.data.config && S.data.config.vaMensal) || Number(LS.get('vaMensal', 140)) || 140;
   function flashUsado(mes) {
     const m = (S.data && S.data.mercado && S.data.mercado.compras) || [];
     let t = m.filter((c) => c.mes === mes).reduce((s, c) => { const x = (c.obs || '').match(/Flash R\$ ([\d.,]+)/); return s + (x ? parseMoney(x[1]) : 0); }, 0);
